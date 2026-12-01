@@ -12298,6 +12298,7 @@ async function fetchCoverage() {
     const refName = `refs/notes/${notesRef}`;
     await exec('git', [
       'fetch',
+      '--no-tags',
       'origin',
       `+${refName}:${refName}`,
     ]);
