@@ -77,15 +77,15 @@ async function setCoverageNote(data) {
   await exec('git', ['push', 'origin', `refs/notes/${notesRef}`]);
 }
 
-async function getPriorCoverage() {
-  const stats = { coverage_pct: null, pkg_stats: {} };
-  const pl = ctx.payload;
-  const ref = pl.pull_request ? pl.pull_request.base.sha : pl.before;
-  if (!ref) {
-    return stats;
-  }
-  try {
-    const notesRef = core.getInput('notes-ref');
+// Finds the nearest ancestor of ref that has a coverage note.
+//
+// In a shallow checkout the base commit isn't local, so a bare `git log` makes
+// git lazily fetch the base commit's entire history (tens of seconds on a big
+// repo). Instead, fetch a bounded slice of history and deepen only if no note
+// is found in it.
+async function findPriorNote(ref) {
+  const notesRef = core.getInput('notes-ref');
+  const log = async () => {
     const { output } = await exec('git', [
       'log',
       `--notes=${notesRef}`,
@@ -95,6 +95,43 @@ async function getPriorCoverage() {
       '1',
       ref,
     ]);
+    return output;
+  };
+
+  const { output: shallow } = await exec('git', [
+    'rev-parse',
+    '--is-shallow-repository',
+  ]);
+  if (shallow.trim() === 'true') {
+    // a note further back than the last depth counts as "no prior coverage"
+    for (const depth of [50, 1000, 5000]) {
+      await exec('git', [
+        'fetch',
+        '--no-tags',
+        `--depth=${depth}`,
+        'origin',
+        ref,
+      ]);
+      const output = await log();
+      // stderr is merged into output, so check for a note, not just any text
+      if (output.includes('coverage_pct')) {
+        return output;
+      }
+    }
+    return '';
+  }
+  return log();
+}
+
+async function getPriorCoverage() {
+  const stats = { coverage_pct: null, pkg_stats: {} };
+  const pl = ctx.payload;
+  const ref = pl.pull_request ? pl.pull_request.base.sha : pl.before;
+  if (!ref) {
+    return stats;
+  }
+  try {
+    const output = await findPriorNote(ref);
 
     try {
       core.startGroup('prior coverage raw data');
